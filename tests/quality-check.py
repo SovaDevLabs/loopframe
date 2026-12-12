@@ -41,6 +41,36 @@ class Media(io.BytesIO):
 
 
 class QualityTests(unittest.TestCase):
+    def test_only_decoded_public_files_can_reopen_without_network(self):
+        private = clip(rendition("h264", 720, 1_000_000, AVC + "?signed=private"))
+        with tempfile.TemporaryDirectory() as temp, patch.object(streamcache, "_cache", Path(temp)), \
+                patch.object(tiktokfeed, "open_media", return_value=Media(b"movie")) as network:
+            try:
+                streamcache.plan([private])
+                self.result()
+                self.assertEqual(streamcache.record_public(VIDEO), [])
+                streamcache.plan([])
+                public = dict(private, publicRecommendation=True)
+                streamcache.plan([public])
+                self.result()
+                self.assertEqual(streamcache.recent_public(), [])
+                reserve = streamcache.record_public(VIDEO)
+                self.assertEqual(len(reserve), 1)
+                self.assertEqual(reserve[0]["url"], public["url"])
+                self.assertNotIn("signed", str(reserve))
+                self.assertEqual(Path(temp, VIDEO + ".public").read_bytes(), b"@example")
+                streamcache.plan([])
+                network.reset_mock()
+                streamcache.plan(reserve)
+                self.assertEqual(self.result(), Path(temp, VIDEO + ".mp4").as_uri())
+                network.assert_not_called()
+                os.utime(Path(temp, VIDEO + ".public"), (1, 1))
+                self.assertEqual(streamcache.recent_public(), [])
+                streamcache.invalidate(VIDEO)
+                self.assertFalse(Path(temp, VIDEO + ".public").exists())
+            finally:
+                streamcache.plan([])
+
     def test_two_warm_neighbors_and_progressive_prefix(self):
         body = b"0123456789abcdef"
         clips = [dict(clip(rendition("h264", 720, 1_000_000, AVC + str(i))),
