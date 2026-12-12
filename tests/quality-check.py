@@ -41,6 +41,25 @@ class Media(io.BytesIO):
 
 
 class QualityTests(unittest.TestCase):
+    def test_gstreamer_starts_with_best_avc_and_skips_old_hevc_reserve(self):
+        video = clip(rendition("h265_hvc1", 1080, 2_000_000, HD),
+                     rendition("h264", 540, 500_000, SD), rendition("h264", 720, 1_000_000, AVC))
+        with tempfile.TemporaryDirectory() as temp, patch.object(streamcache, "_cache", Path(temp)), \
+                patch.dict(os.environ, {"QT_MULTIMEDIA_PREFERRED_PLUGINS": "gstreamermediaplayer"}), \
+                patch.object(tiktokfeed, "open_media", return_value=Media(b"avc video")) as reads:
+            dest = Path(temp, VIDEO + ".mp4")
+            dest.write_bytes(b"old hevc")
+            dest.with_suffix(".quality").write_text(video["qualities"][0])
+            dest.with_suffix(".public").write_text("@example")
+            self.assertEqual(streamcache.recent_public(), [])
+            try:
+                streamcache.plan([dict(video, publicRecommendation=True)])
+                self.assertEqual(self.result(), Path(temp, VIDEO + "-avc.mp4").as_uri())
+                self.assertEqual(reads.call_args.args[0], AVC)
+                self.assertEqual(streamcache.record_public(VIDEO)[0]["localPublic"], VIDEO + "-avc")
+            finally:
+                streamcache.plan([])
+
     def test_only_decoded_public_files_can_reopen_without_network(self):
         private = clip(rendition("h264", 720, 1_000_000, AVC + "?signed=private"))
         with tempfile.TemporaryDirectory() as temp, patch.object(streamcache, "_cache", Path(temp)), \
