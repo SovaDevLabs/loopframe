@@ -21,6 +21,8 @@ ApplicationWindow {
 
     readonly property real gu: units.gu(1)
     property string page: "feed"
+    property string inboxReturn: "feed"
+    property bool resumeInboxAfterLogin: false
     property bool commentsOpen: false
     property int profileIndex: -1
     property bool profileAdvancePending: false
@@ -52,11 +54,9 @@ ApplicationWindow {
     property bool chromeVisible: true
     readonly property string playbackSession: Date.now().toString() + Math.random().toString()
     readonly property string frameKey: selectionId ? Qt.md5(playbackSession + selectionId) : "none"
-    // Auto-filling portraits leaves landscape posts legible until the viewer chooses a mode.
-    property string pictureMode: "auto"
-    readonly property bool filling: pictureMode === "fill" ||
-        (pictureMode === "auto" && movie.frameSize.height > movie.frameSize.width)
-    readonly property bool showChrome: !viewing || chromeVisible || userPaused || reactions.busy || !movie.hasFrame || !!failure
+    property bool filling: false
+    readonly property bool showChrome: !viewing || (!swipe.moving &&
+        (chromeVisible || userPaused || reactions.busy || !movie.hasFrame || !!failure))
     function showControls() {
         chromeVisible = true
         hideControls.restart()
@@ -118,6 +118,11 @@ ApplicationWindow {
             profilePanel.more()
     }
 
+    function openInbox() {
+        inboxReturn = page
+        provider.ensureProfile()
+        page = "inbox"
+    }
     function openComments() {
         if (!current) return
         provider.ensureProfile()
@@ -183,14 +188,21 @@ ApplicationWindow {
         }
         transfer.finalize()
     }
+    function neighborClip(step) {
+        if (page === "feed") return feed[index + step] || null
+        if (page === "author") return creatorClips[creatorIndex + step] || null
+        if (page === "accountClip") return profilePanel.clips[profileIndex + step] || null
+        return null
+    }
     function planMedia() {
         if (!mediaReady) return
         const plan = []
         if (current && !provider.loginVisible) {
             plan.push(current)
-            if (page === "feed" && index + 1 < feed.length) plan.push(feed[index + 1])
-            if (page === "author" && creatorIndex + 1 < creatorClips.length) plan.push(creatorClips[creatorIndex + 1])
-            if (page === "accountClip" && profilePanel.clips[profileIndex + 1]) plan.push(profilePanel.clips[profileIndex + 1])
+            for (let step = 1; step <= 2; ++step) {
+                const next = neighborClip(step)
+                if (next) plan.push(next)
+            }
         }
         media.call("streamcache.plan", [plan])
     }
@@ -283,6 +295,12 @@ ApplicationWindow {
         })
     }
     function back() {
+        if (reactions.busy) { reactions.close(); return }
+        if (page === "inbox") {
+            if (inbox.item) inbox.item.back()
+            else page = inboxReturn
+            return
+        }
         if (commentsOpen) { if (comments.item) comments.item.back(); else closeComments() }
         else if (provider.loginVisible) provider.closeLogin()
         else if (page === "accountClip") {
@@ -328,9 +346,9 @@ ApplicationWindow {
         function onShareRequested(transfer) { app.receive(transfer) }
     }
     Shortcut { sequence: "Escape"; onActivated: app.back() }
-    Shortcut { sequence: "Down"; enabled: app.viewing && !app.commentsOpen; onActivated: app.move(1) }
-    Shortcut { sequence: "Up"; enabled: app.viewing && !app.commentsOpen; onActivated: app.move(-1) }
-    Shortcut { sequence: "Space"; enabled: app.viewing && !app.commentsOpen && !!app.current; onActivated: app.userPaused = !app.userPaused }
+    Shortcut { sequence: "Down"; enabled: app.viewing && !app.commentsOpen && !reactions.busy; onActivated: swipe.advance(1) }
+    Shortcut { sequence: "Up"; enabled: app.viewing && !app.commentsOpen && !reactions.busy; onActivated: swipe.advance(-1) }
+    Shortcut { sequence: "Space"; enabled: app.viewing && !app.commentsOpen && !reactions.busy && !!app.current; onActivated: app.userPaused = !app.userPaused }
 
     Python {
         id: media
@@ -361,7 +379,11 @@ ApplicationWindow {
         visible: loginVisible || pageBatch
         enabled: loginVisible
         readerEnabled: app.foreground && app.showingFeed && !app.commentsOpen && !reactions.busy
-        onLoginResult: function(confirmed, message) { app.notify(message) }
+        onLoginResult: function(confirmed, message) {
+            app.notify(message)
+            if (app.resumeInboxAfterLogin && confirmed) { app.inboxReturn = "feed"; app.page = "inbox" }
+            app.resumeInboxAfterLogin = false
+        }
         onLoginVisibleChanged: {
             if (loginVisible) {
                 app.commentsOpen = false
@@ -412,6 +434,11 @@ ApplicationWindow {
 
     VideoReactions {
         id: reactions
+        anchors.fill: parent
+        z: 12
+        onCommentChecked: function(clipId, row) {
+            if (comments.item && comments.item.activeId === clipId) comments.item.updateReaction(row)
+        }
         profile: provider.sessionProfile
         authenticated: provider.authenticated && !provider.loginVisible
         clip: app.current
@@ -455,8 +482,26 @@ ApplicationWindow {
             clip: app.current
             accountProfile: provider.sessionProfile
             authenticated: provider.authenticated
+            onLikeRequested: function(row) {
+                if (!provider.authenticated) { app.closeComments(); provider.signIn(); return }
+                provider.ensureProfile()
+                reactions.requestComment(row)
+            }
             onCloseRequested: app.closeComments()
             onSignInRequested: { app.closeComments(); provider.signIn() }
+        }
+    }
+
+    Loader {
+        id: inbox
+        anchors.fill: parent
+        anchors.topMargin: header.height
+        active: app.page === "inbox" && !provider.loginVisible
+        visible: active
+        sourceComponent: InboxPanel {
+            onSignInRequested: { app.resumeInboxAfterLogin = true; provider.signIn() }
+            accountProfile: provider.sessionProfile
+            onCloseRequested: { Qt.inputMethod.hide(); app.page = app.inboxReturn }
         }
     }
 
@@ -488,7 +533,7 @@ ApplicationWindow {
                 font.weight: Font.DemiBold
                 elide: Text.ElideRight
                 text: provider.loginVisible ? "Вход в TikTok" : app.page === "library" ? "На Redmi" :
-                      app.page === "profile" ? "Мой профиль" : app.page === "accountClip" ? app.profileSection :
+                      app.page === "inbox" ? "Сообщения" : app.page === "profile" ? "Мой профиль" : app.page === "accountClip" ? app.profileSection :
                       app.page === "author" ? "@" + app.creatorHandle : app.page === "clip" ? "Ролик" : provider.authenticated ? "Для вас" : "Лента"
             }
             OverlayButton {
@@ -497,6 +542,12 @@ ApplicationWindow {
                 text: provider.authenticated ? "Мой профиль" : "Войти в TikTok"
                 symbol: "account"
                 onClicked: app.openProfile("posts")
+            }
+            OverlayButton {
+                objectName: "openInboxButton"
+                visible: !provider.loginVisible && app.page === "feed"
+                symbol: "mail-unread"; text: "Сообщения TikTok"
+                onClicked: app.openInbox()
             }
             OverlayButton {
                 visible: !provider.loginVisible && app.viewing
@@ -515,9 +566,11 @@ ApplicationWindow {
         Rectangle { anchors.fill: parent; color: "#080c0a" }
         NativePlayer {
             id: movie
-            anchors.fill: parent
+            width: parent.width
+            height: parent.height
+            y: swipe.offset
             source: app.cachedSource
-            active: app.foreground && app.viewing && !menu.opened && !app.commentsOpen
+            active: app.foreground && app.viewing && !menu.opened && !app.commentsOpen && !reactions.busy
             paused: app.userPaused
             muted: app.quiet
             codec: app.activeCodec
@@ -541,25 +594,32 @@ ApplicationWindow {
             }
         }
         ScreenSaver { screenSaverEnabled: !(app.viewing && app.foreground && movie.playing && movie.hasFrame) }
-        MouseArea {
+        SwipeDeck {
+            id: swipe
             anchors.fill: parent
-            enabled: app.viewing && !!app.current
-            property real origin
-            onPressed: function(event) { origin = event.y }
-            onReleased: function(event) {
-                const delta = event.y - origin
-                if (Math.abs(delta) > units.gu(5)) app.move(delta < 0 ? 1 : -1)
-                else if (Math.abs(delta) < units.gu(2) && movie.hasFrame && !app.failure)
-                    app.userPaused = !app.userPaused
-            }
-            onWheel: function(event) {
-                if (event.angleDelta.y) app.move(event.angleDelta.y < 0 ? 1 : -1)
-            }
+            enabled: app.viewing && !app.commentsOpen && !reactions.busy && !!app.current
+            currentClip: app.current
+            previousClip: app.neighborClip(-1)
+            nextClip: app.neighborClip(1)
+            hasFrame: movie.hasFrame
+            crop: app.filling
+            threshold: units.gu(5)
+            onStepRequested: function(step) { app.move(step) }
+            onTapped: if (movie.hasFrame && !app.failure) app.userPaused = !app.userPaused
         }
         ColumnLayout {
+            id: loadingState
             anchors.centerIn: parent
             width: parent.width - units.gu(6)
-            visible: !!app.failure || (!movie.hasFrame && !app.userPaused)
+            readonly property bool waiting: app.viewing && !movie.hasFrame && !app.userPaused && !app.failure
+            property bool indicate: false
+            onWaitingChanged: if (!waiting) indicate = false
+            visible: !swipe.moving && (!!app.failure || indicate)
+            Timer {
+                interval: 800
+                running: loadingState.waiting
+                onTriggered: loadingState.indicate = true
+            }
             spacing: units.gu(1.5)
             BusyIndicator {
                 Layout.alignment: Qt.AlignHCenter
@@ -789,7 +849,7 @@ ApplicationWindow {
                 visible: app.viewing && !!app.current; Layout.fillWidth: true
                 text: (app.filling ? "Показать кадр целиком" : "Заполнить экран") +
                       (movie.frameSize.width > 0 ? " · " + movie.frameSize.width + "×" + movie.frameSize.height : "")
-                onClicked: { app.pictureMode = app.filling ? "fit" : "fill"; menu.close() }
+                onClicked: { app.filling = !app.filling; menu.close() }
             }
             DeckButton {
                 text: "Обновить ленту"; Layout.fillWidth: true

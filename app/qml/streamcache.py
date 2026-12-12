@@ -1,4 +1,4 @@
-"""One current clip and one look-ahead, downloaded outside Qt's render thread."""
+"""Prepare the current clip and its next two neighbors off Qt's render thread."""
 import http.client
 import http.server
 import os
@@ -21,6 +21,7 @@ if _cache.name != "loopframe.sovadev":
     _cache /= "loopframe.sovadev"
 _cache /= "video-v1"
 _small_limit = 32 * 1024 * 1024
+_prefix_limit = 1024 * 1024
 _prepare_budget = 20
 _attempt_timeout = 6
 _pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="clip")
@@ -96,7 +97,7 @@ class Relay(http.server.BaseHTTPRequestHandler):
         if not entry:
             self.send_error(404)
             return
-        source, size = entry
+        source, size, prefix = entry
         ranges = self.headers.get("Range", "")
         match = re.fullmatch(r"bytes=(\d*)-(\d*)", ranges)
         if ranges and (not match or not any(match.groups())):
@@ -125,6 +126,10 @@ class Relay(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 sent = True
                 if body:
+                    cached_end = min(end + 1, len(prefix))
+                    if start < cached_end:
+                        self.wfile.write(prefix[start:cached_end])
+                        start = cached_end
                     for block in _blocks(source, start, end, size):
                         self.wfile.write(block)
                 return
@@ -151,14 +156,14 @@ class Relay(http.server.BaseHTTPRequestHandler):
                 self.send_error(502)
 
 
-def _relay(source, size):
+def _relay(source, size, prefix=b""):
     global _server
     with _lock:
         if _server is None:
             _server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Relay)
             threading.Thread(target=_server.serve_forever, daemon=True).start()
         path = "/" + secrets.token_urlsafe(24) + ".mp4"
-        _relay_sources[path] = (source, size)
+        _relay_sources[path] = (source, size, prefix)
         return "http://127.0.0.1:%s%s" % (_server.server_port, path)
 
 
@@ -174,6 +179,7 @@ class Download:
         self.used = ""
         self.url = ""
         self.size = 0
+        self.prefix = b""
 
     def check(self):
         if self.cancelled.is_set():
@@ -208,7 +214,20 @@ def _download(job, source, dest, deadline, quality):
         if origin != 0:
             raise ValueError("unexpected first byte")
         job.size = size
-        if size > _small_limit or size <= 0:
+        if size <= 0:
+            return None
+        if size > _small_limit:
+            # Keep opening bytes from the validated connection so the player
+            # can immediately read the MP4 header on a warm swipe.
+            limit = min(size, 128 * 1024 if job.current else _prefix_limit)
+            started = time.monotonic()
+            prefix = bytearray()
+            for block in _blocks(source, 0, limit - 1, size, response):
+                job.check()
+                prefix.extend(block)
+                if time.monotonic() - started > (0.25 if job.current else 1.5):
+                    break
+            job.prefix = bytes(prefix)
             return None
         with tempfile.NamedTemporaryFile(dir=dest.parent, prefix=dest.stem + "-",
                                          suffix=".part", delete=False) as file:
@@ -220,7 +239,9 @@ def _download(job, source, dest, deadline, quality):
                     file.write(block)
                     now = time.monotonic()
                     if file.tell() < size and (now >= deadline or
-                            (job.current and now - started >= 2.5 and file.tell() < size // 3)):
+                            (job.current and now - started >= 1.0 and file.tell() < size * 3 // 4)):
+                        file.seek(0)
+                        job.prefix = file.read(_prefix_limit)
                         return None
                 file.flush()
                 with _lock:
@@ -293,7 +314,8 @@ def _prepare(clip_id, job):
                 del _tasks[clip_id]
                 if progressive:
                     try:
-                        url = _relay(progressive, job.size)
+                        url = _relay(progressive, job.size, job.prefix)
+                        job.prefix = b""
                     except OSError:
                         error = "Не удалось открыть локальный поток видео."
                 if url:
@@ -350,6 +372,11 @@ def fallback(clip_id, before_first_frame=False):
             return False
         if before_first_frame and len(_hevc_start_failures) < 2:
             _hevc_start_failures.add(clip_id)
+            if len(_hevc_start_failures) == 2:
+                try:
+                    (_cache / "prefer-avc").touch()
+                except OSError:
+                    pass
         if not any(label.startswith("avc-") for _, label in _candidates(ready.clip)):
             return False
         _drop(clip_id)
@@ -360,13 +387,23 @@ def fallback(clip_id, before_first_frame=False):
         return True
 
 
+def _prefer_avc():
+    if len(_hevc_start_failures) >= 2:
+        return True
+    try:
+        # Re-evaluate occasionally, e.g. after system decoder updates.
+        return time.time() - (_cache / "prefer-avc").stat().st_mtime < 7 * 86400
+    except OSError:
+        return False
+
+
 def plan(clips):
     global _wanted
     with _lock:
-        valid = [c for c in clips[:2] if c and isinstance(c.get("id"), str)
+        valid = [c for c in clips[:3] if c and isinstance(c.get("id"), str)
                  and re.fullmatch(r"[0-9]{10,22}", c["id"])]
         _wanted = {c["id"] for c in valid}
-        prefer_avc = len(_hevc_start_failures) >= 2
+        prefer_avc = _prefer_avc()
         for key in (_tasks.keys() | _ready.keys()) - _wanted:
             _drop(key)
         for i, clip in enumerate(valid):

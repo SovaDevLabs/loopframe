@@ -28,6 +28,13 @@ Rectangle {
     property int generation: 0
     signal closeRequested()
     signal signInRequested()
+    signal likeRequested(var row)
+
+    function updateReaction(changed) {
+        rows = rows.map(function(row) {
+            return row.id === changed.id ? Object.assign({}, row, changed) : row
+        })
+    }
     color: "#172019"
     focus: true
 
@@ -172,11 +179,23 @@ Rectangle {
                     spacing: units.gu(.5)
                     Text { width: parent.width; text: modelData.author; font.weight: Font.DemiBold; color: "#c5e0b0"; elide: Text.ElideRight; font.pixelSize: units.gu(1.85); textFormat: Text.PlainText }
                     Text { width: parent.width; text: modelData.text; wrapMode: Text.Wrap; color: "#f3f5ef"; font.pixelSize: units.gu(2); textFormat: Text.PlainText }
-                    DeckButton {
-                        visible: !panel.parentId && modelData.replies > 0
-                        text: "Ответы · " + modelData.replies; compact: true
-                        enabled: !panel.publishing && !panel.busy
-                        onClicked: panel.showReplies(modelData)
+                    Row {
+                        spacing: units.gu(.8)
+                        DeckButton {
+                            objectName: "commentLikeButton"
+                            compact: true; highlightedAction: panel.authenticated && modelData.liked === true
+                            text: (highlightedAction ? "♥" : "♡") +
+                                  (modelData.likes === undefined || modelData.likes === null ? "" : " " + modelData.likes)
+                            Accessible.name: highlightedAction ? "Снять лайк комментария в TikTok" : "Поставить лайк комментарию в TikTok"
+                            enabled: !panel.publishing
+                            onClicked: panel.likeRequested(modelData)
+                        }
+                        DeckButton {
+                            visible: !panel.parentId && modelData.replies > 0
+                            text: "Ответы · " + modelData.replies; compact: true
+                            enabled: !panel.publishing && !panel.busy
+                            onClicked: panel.showReplies(modelData)
+                        }
                     }
                 }
             }
