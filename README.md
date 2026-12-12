@@ -1,6 +1,6 @@
 # Loopframe
 
-Loopframe is an unofficial TikTok viewer for Ubuntu Touch 24.04. It uses a Qt Quick interface and Qt Multimedia for fullscreen video playback. The Redmi Note 8 Pro uses Media Hub. The Ubuntu Touch PDK on Mac uses the GStreamer backend. The app interface is in Russian.
+Loopframe is an unofficial TikTok viewer for Ubuntu Touch 24.04. It uses a Qt Quick interface and Qt Multimedia for fullscreen video playback. The Redmi Note 8 Pro uses Media Hub. The Ubuntu Touch PDK on Mac uses the GStreamer backend and prefers H.264 playback. The app interface is in Russian.
 
 [Install from OpenStore](https://open-store.io/app/loopframe.sovadev/) · [Документация на русском](README.ru.md)
 
@@ -22,6 +22,8 @@ Run this from the repository root in an Ubuntu Touch 24.04 environment with Clic
 ```sh
 click build app
 ```
+
+For a mainline Ubuntu Touch PDK session using GStreamer, set `QT_MULTIMEDIA_PREFERRED_PLUGINS=gstreamermediaplayer` in the app launch environment. The launcher then selects the GStreamer playback path.
 
 At runtime Loopframe uses Qt 5 with Qt Multimedia, Qt WebEngine, QtSystemInfo, Lomiri Content Hub and PyOtherSide.
 

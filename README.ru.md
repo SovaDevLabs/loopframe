@@ -2,7 +2,7 @@
 
 [English](README.md) · [OpenStore](https://open-store.io/app/loopframe.sovadev/)
 
-Клиент для просмотра TikTok на Ubuntu Touch 24.04. Интерфейс написан на Qt Quick 5. На Redmi Note 8 Pro видео декодирует системный Media Hub с выводом через Hybris, а в эмуляторе Ubuntu Touch PDK на Mac воспроизведением занимается GStreamer.
+Клиент для просмотра TikTok на Ubuntu Touch 24.04. Интерфейс написан на Qt Quick 5. На Redmi Note 8 Pro видео декодирует системный Media Hub с выводом через Hybris, а в эмуляторе Ubuntu Touch PDK на Mac воспроизведением занимается GStreamer. В эмуляторе клиент предпочитает доступный поток H.264.
 
 ## Просмотр
 
