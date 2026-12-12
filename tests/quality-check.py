@@ -41,6 +41,16 @@ class Media(io.BytesIO):
 
 
 class QualityTests(unittest.TestCase):
+    def test_handset_starts_with_avc_until_full_player_proves_fast_hevc(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(streamcache, "_cache", Path(temp)), \
+                patch.dict(os.environ, {"XDG_CURRENT_DESKTOP": "Lomiri", "QT_MULTIMEDIA_PREFERRED_PLUGINS": ""}), \
+                patch.object(streamcache, "_hevc_start_failures", set()):
+            self.assertTrue(streamcache._prefer_avc())
+            streamcache.record_fast_hevc()
+            self.assertFalse(streamcache._prefer_avc())
+            (Path(temp) / "prefer-avc").touch()
+            self.assertTrue(streamcache._prefer_avc())
+
     def test_gstreamer_starts_with_best_avc_and_skips_old_hevc_reserve(self):
         video = clip(rendition("h265_hvc1", 1080, 2_000_000, HD),
                      rendition("h264", 540, 500_000, SD), rendition("h264", 720, 1_000_000, AVC))
