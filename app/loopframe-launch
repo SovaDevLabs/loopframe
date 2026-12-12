@@ -5,6 +5,11 @@ case "${1:-}" in
     *) set -- ;;
 esac
 case "${QT_MULTIMEDIA_PREFERRED_PLUGINS:-}" in
-    *gstreamermediaplayer*) set -- --gstreamer "$@" ;;
+    *gstreamermediaplayer*)
+        # libde265 can keep a decoder pad locked when playbin changes clips.
+        # Other GStreamer HEVC decoders, including hardware plugins, stay eligible.
+        export GST_PLUGIN_FEATURE_RANK="${GST_PLUGIN_FEATURE_RANK:+$GST_PLUGIN_FEATURE_RANK,}libde265dec:NONE"
+        set -- --gstreamer "$@"
+        ;;
 esac
 exec qmlscene qml/Main.qml "$@"
