@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Loopframe
+Comment=Нативный просмотр видео TikTok
+Type=Application
+Icon=icon.png
+Exec=qmlscene qml/Main.qml
+Terminal=false
+X-Lomiri-Touch=true
+X-Lomiri-Supported-Orientations=portrait

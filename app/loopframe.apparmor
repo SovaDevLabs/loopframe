@@ -1,0 +1,11 @@
+{
+  "policy_groups": [
+    "networking",
+    "webview",
+    "audio",
+    "content_exchange",
+    "video",
+    "keep-display-on"
+  ],
+  "policy_version": 2404.1
+}
