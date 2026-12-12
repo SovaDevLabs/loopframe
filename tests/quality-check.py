@@ -108,10 +108,11 @@ class QualityTests(unittest.TestCase):
                 self.assertEqual(network.call_count, 3)
                 # Promoting the first neighbor reuses its prepared URL. Even
                 # for a large progressive MP4 the initial range is now local.
-                streamcache.plan(clips[1:])
-                promoted = {event[1]: event[2] for event in (events.get(timeout=3) for _ in range(3))}
+                streamcache.plan(clips[1:], previous=clips[0])
+                promoted = {event[1]: event[2] for event in (events.get(timeout=3) for _ in range(4))}
                 url = ready[clips[1]["id"]]
                 self.assertEqual(promoted[clips[1]["id"]], url)
+                self.assertEqual(promoted[clips[0]["id"]], ready[clips[0]["id"]])
                 self.assertEqual(network.call_count, 4)
                 for start, end in ((3, 6), (6, 10)):
                     request = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end}"})
@@ -119,6 +120,12 @@ class QualityTests(unittest.TestCase):
                         self.assertEqual(reply.read(), body[start:end + 1])
                     self.assertEqual(network.call_count, 4 if end < 8 else 5)
                 self.assertEqual(network.call_args.kwargs["headers"]["Range"], "bytes=8-10")
+                # The reverse gesture promotes the previous relay without
+                # losing its token or making another upstream request.
+                streamcache.plan(clips[:3])
+                restored = {event[1]: event[2] for event in (events.get(timeout=3) for _ in range(3))}
+                self.assertEqual(ready, restored)
+                self.assertEqual(network.call_count, 5)
             finally:
                 streamcache.plan([])
 
