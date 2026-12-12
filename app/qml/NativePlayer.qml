@@ -21,8 +21,9 @@ Item {
     readonly property bool hasFrame: !!currentSession && currentSession.frameSeen
     readonly property bool loading: !!source.toString() && active && !paused && !problem &&
                                     (!hasFrame || currentSession.player.status === MediaPlayer.Stalled)
-    readonly property string problem: currentSession ? currentSession.failure : ""
-    property bool forceReload: false
+    readonly property string problem: failedSource && failedSource === source.toString() ? failureMessage : ""
+    property string failedSource: ""
+    property string failureMessage: ""
 
     function updatePlayback() {
         if (currentSession)
@@ -30,13 +31,15 @@ Item {
     }
 
     function queueSelection() { selectSource.restart() }
-    function retry() { forceReload = true; Qt.callLater(queueSelection) }
     function seek(ms) {
         if (seekable && duration > 0)
             currentSession.player.seek(Math.max(0, Math.min(ms, duration - 1)))
     }
 
-    onSourceChanged: Qt.callLater(queueSelection)
+    onSourceChanged: {
+        if (failedSource !== source.toString()) failedSource = ""
+        Qt.callLater(queueSelection)
+    }
     onActiveChanged: { Qt.callLater(updatePlayback); if (active) Qt.callLater(queueSelection) }
     onPausedChanged: Qt.callLater(updatePlayback)
     Component.onCompleted: Qt.callLater(queueSelection)
@@ -45,22 +48,34 @@ Item {
         id: selectSource
         interval: 60
         onTriggered: {
-            if (drain.running) return
             if (session.item) {
-                if (root.currentSession && !root.forceReload) return
-                session.item.releaseMedia()
-                drain.start()
-            } else if (root.active && root.source.toString()) {
-                root.forceReload = false
+                if (session.item.retiring || (root.currentSession && !session.item.failed)) return
+                session.item.detachVideo()
+                stopRetired.start()
+            } else if (root.active && root.source.toString() && !root.problem) {
                 session.active = true
             }
         }
     }
+
+    Timer {
+        id: stopRetired
+        interval: 120
+        onTriggered: {
+            const old = session.item
+            if (!old) return
+            // The QtUbuntu sink is shared with the render thread. Detach it
+            // before stopping the decoder, and leave the D-Bus player alive
+            // until the stop has drained. Clearing the media URL here would
+            // run setupSurface() again and can restart the retiring decoder.
+            if (!old.backendLost) old.player.stop()
+            drain.interval = old.frameSeen ? 200 : 650
+            drain.start()
+        }
+    }
+
     Timer {
         id: drain
-        // The GL sink-reset notification crosses from media-hub to the render thread.
-        // Keep both the service and its surface alive while that notification drains.
-        interval: 160
         onTriggered: {
             session.active = false
             selectSource.restart()
@@ -75,25 +90,31 @@ Item {
             id: surface
             property alias player: media
             readonly property size frameSize: Qt.size(output.sourceRect.width, output.sourceRect.height)
-            property string failure: ""
+            property bool failed: false
+            property bool backendLost: false
             property bool frameSeen: false
             property bool retiring: false
             property int durationMs: 0
             property url openedSource
 
-            function releaseMedia() {
+            function detachVideo() {
                 retiring = true
                 repeatLocal.stop()
                 output.visible = false
-                media.loops = 1
-                media.stop()
-                // Clearing the URL while the old renderer exists tells Hybris to
-                // release its GL consumer before the media-hub session is destroyed.
-                media.source = ""
+                output.source = null
+            }
+
+            function fail(message, lost) {
+                if (root.currentSession !== surface || failed) return
+                failed = true
+                backendLost = lost
+                root.failureMessage = message
+                root.failedSource = openedSource.toString()
+                Qt.callLater(root.queueSelection)
             }
 
             function updatePlayback() {
-                if (retiring || !media.source.toString() || failure || openedSource.toString() !== root.source.toString())
+                if (retiring || failed || !media.source.toString() || openedSource.toString() !== root.source.toString())
                     return
                 if (root.active && !root.paused)
                     media.play()
@@ -102,7 +123,7 @@ Item {
             }
 
             function refreshDuration() {
-                if (retiring) return
+                if (retiring || failed) return
                 // AAL can emit durationChanged from its duration getter.
                 durationMs = Math.max(0, media.duration)
                 if (durationMs && !frameSeen && media.playbackState !== MediaPlayer.PlayingState)
@@ -110,7 +131,7 @@ Item {
             }
 
             function canRepeatLocally() {
-                return !retiring && root.active && !root.paused && root.currentSession === surface &&
+                return !retiring && !failed && root.active && !root.paused && root.currentSession === surface &&
                        openedSource.toString().startsWith("file:") && media.seekable &&
                        media.playbackState === MediaPlayer.PlayingState && durationMs >= 600
             }
@@ -127,7 +148,7 @@ Item {
             }
 
             function checkFrame() {
-                if (!retiring && !frameSeen && output.sourceRect.width > 0 && output.sourceRect.height > 0 && media.position > 0) {
+                if (!retiring && !failed && !frameSeen && output.sourceRect.width > 0 && output.sourceRect.height > 0 && media.position > 0) {
                     frameSeen = true
                     root.firstFrame(output.sourceRect.width, output.sourceRect.height)
                 }
@@ -156,9 +177,12 @@ Item {
                 onError: {
                     if (surface.retiring || !source.toString() || error === MediaPlayer.NoError)
                         return
-                    surface.failure = error === MediaPlayer.FormatError ? "Плеер не поддерживает формат ролика." :
-                                      error === MediaPlayer.AccessDenied ? "Сервер отклонил запрос к видео." :
-                                      "Не удалось воспроизвести ролик."
+                    const lost = error === MediaPlayer.ServiceMissing
+                    const message = lost ? "Системный видеоплеер недоступен. Повторите попытку." :
+                                    error === MediaPlayer.FormatError ? "Плеер не поддерживает формат ролика." :
+                                    error === MediaPlayer.AccessDenied ? "Сервер отклонил запрос к видео." :
+                                    "Не удалось воспроизвести ролик."
+                    surface.fail(message, lost)
                 }
             }
 
@@ -183,10 +207,8 @@ Item {
                 interval: surface.frameSeen ? 18000 : root.codec === "hevc" ?
                               (localFile ? 4500 : 7000) : (localFile ? 9000 : 15000)
                 running: !surface.retiring && root.loading
-                onTriggered: {
-                    surface.failure = root.hasFrame ? "Видео долго буферизуется." : "Видео не начало воспроизводиться."
-                    media.stop()
-                }
+                onTriggered: surface.fail(surface.frameSeen ? "Видео долго буферизуется." :
+                                         "Видео не начало воспроизводиться.", false)
             }
         }
     }
