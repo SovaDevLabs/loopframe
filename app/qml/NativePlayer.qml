@@ -9,6 +9,7 @@ Item {
     property bool paused: false
     property bool muted: false
     property bool fillFrame: false
+    readonly property bool useGstreamer: Qt.application.arguments.indexOf("--gstreamer") !== -1
     property string codec: ""
     signal firstFrame(int pixelWidth, int pixelHeight)
     readonly property var currentSession: session.item && !session.item.retiring &&
@@ -49,6 +50,10 @@ Item {
         interval: 60
         onTriggered: {
             if (session.item) {
+                if (root.useGstreamer) {
+                    session.item.selectGstreamerSource()
+                    return
+                }
                 if (session.item.retiring || (root.currentSession && !session.item.failed)) return
                 session.item.detachVideo()
                 stopRetired.start()
@@ -97,6 +102,28 @@ Item {
             property int durationMs: 0
             property url openedSource
 
+            function selectGstreamerSource() {
+                // Keep the Qt video surface attached throughout the playbin's
+                // source change, including while the next file is downloading.
+                if (!root.source.toString() || !root.active || root.problem) {
+                    if (media.playbackState === MediaPlayer.PlayingState) media.pause()
+                    return
+                }
+                if (root.currentSession === surface && !failed) {
+                    updatePlayback()
+                    return
+                }
+                const retrySameFile = media.source.toString() === root.source.toString()
+                frameSeen = false
+                failed = false
+                durationMs = 0
+                repeatLocal.stop()
+                if (retrySameFile) media.stop()
+                openedSource = root.source
+                media.source = openedSource
+                Qt.callLater(updatePlayback)
+            }
+
             function detachVideo() {
                 retiring = true
                 repeatLocal.stop()
@@ -131,7 +158,7 @@ Item {
             }
 
             function canRepeatLocally() {
-                return !retiring && !failed && root.active && !root.paused && root.currentSession === surface &&
+                return !root.useGstreamer && !retiring && !failed && root.active && !root.paused && root.currentSession === surface &&
                        openedSource.toString().startsWith("file:") && media.seekable &&
                        media.playbackState === MediaPlayer.PlayingState && durationMs >= 600
             }
@@ -148,7 +175,8 @@ Item {
             }
 
             function checkFrame() {
-                if (!retiring && !failed && !frameSeen && output.sourceRect.width > 0 && output.sourceRect.height > 0 && media.position > 0) {
+                if (!retiring && !failed && !frameSeen && openedSource.toString() === root.source.toString() &&
+                        output.sourceRect.width > 0 && output.sourceRect.height > 0 && media.position > 0) {
                     frameSeen = true
                     root.firstFrame(output.sourceRect.width, output.sourceRect.height)
                 }
