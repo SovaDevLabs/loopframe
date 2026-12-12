@@ -54,10 +54,11 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _open(url, suffixes, timeout, headers):
+def _open(url, suffixes, timeout, headers, jar=None):
     if not _safe(url, suffixes):
         raise FeedError("Недопустимый адрес TikTok.")
-    opener = urllib.request.build_opener(_Redirects(suffixes), urllib.request.HTTPCookieProcessor(_jar))
+    cookies = _jar if jar is None else jar
+    opener = urllib.request.build_opener(_Redirects(suffixes), urllib.request.HTTPCookieProcessor(cookies))
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Referer": ORIGIN + "/", **headers})
     return opener.open(req, timeout=timeout)
 
@@ -66,8 +67,8 @@ def open_media(url, *, timeout=10, headers=None):
     return _open(url, _MEDIA, timeout, headers or {})
 
 
-def _page(url):
-    with _open(url, ("tiktok.com",), 9, {"Accept": "text/html"}) as response:
+def _page(url, *, jar=None, timeout=9):
+    with _open(url, ("tiktok.com",), timeout, {"Accept": "text/html"}, jar) as response:
         raw = response.read(8 * 1024 * 1024)
     match = _SCOPE.search(raw)
     if not match:
@@ -234,7 +235,7 @@ def _clip(item):
     return clip
 
 
-def _batch(items):
+def _batch(items, *, public=False):
     result = []
     for item in items:
         try:
@@ -242,6 +243,10 @@ def _batch(items):
         except (ValueError, TypeError):
             continue
         if clip and clip["id"] not in _seen:
+            if public:
+                clip["publicRecommendation"] = True
+                clip.pop("digged", None)
+                clip.pop("collected", None)
             result.append(clip)
             _seen.add(clip["id"])
     return result
@@ -249,6 +254,22 @@ def _batch(items):
 
 def _reply(clips=None, error=""):
     return {"clips": clips or [], "authenticated": _signed_in, "error": error, "accountIssue": _profile_problem}
+
+
+def _for_you_rows(scope):
+    video = scope.get("webapp.foryou.video") or {}
+    return video.get("itemList") or video.get("item_list") or []
+
+
+def public_start():
+    """Fetch a public starter batch without reading or changing the account's cookies."""
+    if _seen:
+        return []
+    try:
+        scope = _page(ORIGIN + "/foryou", jar=_new_jar(), timeout=5)
+        return _batch(_for_you_rows(scope), public=True)
+    except (OSError, ValueError, TypeError, FeedError):
+        return []
 
 
 def _identified(account):
@@ -297,6 +318,7 @@ def start():
             # loaded jar may still be used only after fresh server verification.
             session = bool(len(_jar))
             _profile_problem = "Не удалось прочитать сеанс аккаунта на телефоне."
+        anonymous_request = not len(_jar)
         scope = _page(ORIGIN + "/foryou")
         _context = scope.get("webapp.app-context") or {}
         user = _context.get("user") or {}
@@ -311,7 +333,7 @@ def start():
         # session. Require an authenticated recommendation response in that case.
         if _signed_in and not _identified(user):
             return more()
-        clips = _batch((scope.get("webapp.foryou.video") or {}).get("itemList") or [])
+        clips = _batch(_for_you_rows(scope), public=anonymous_request and not _signed_in)
         return _reply(clips) if clips else more()
     except FeedError as err:
         return _reply(error=str(err))
@@ -333,7 +355,7 @@ def more():
             # The HTML entry page can contain a fresh server-selected batch even
             # when the site's JSON endpoint has no more items for this session.
             scope = _page(ORIGIN + "/foryou")
-            clips = _batch((scope.get("webapp.foryou.video") or {}).get("itemList") or [])
+            clips = _batch(_for_you_rows(scope))
         return dict(_reply(clips, "" if clips else "TikTok пока не прислал новых рекомендаций."), empty=not clips)
     except (OSError, ValueError, TypeError, FeedError):
         return dict(_reply(error="Не удалось получить следующую подборку TikTok."), empty=True)

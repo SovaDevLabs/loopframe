@@ -10,6 +10,7 @@ Item {
     property string errorText: ""
     signal batch(var clips)
     signal linkReady(var clip)
+    signal sessionChecked()
     signal loginResult(bool confirmed, string message)
     property bool persistencePending: false
     property bool profileNeeded: false
@@ -37,7 +38,40 @@ Item {
     property bool pausedRequest: false
     property int readerCount: 0
     property int sessionCount: 0
+    property bool receivedFirstBatch: false
+    property bool triedPublicBatch: false
+    property bool publicPending: false
     onReaderSessionChanged: if (!readerSession) sessionCount = 0
+
+    function deliver(clips) {
+        if (!clips.length) return
+        receivedFirstBatch = true
+        batch(clips)
+    }
+
+    function requestPublicStarter() {
+        if (receivedFirstBatch || triedPublicBatch || !authenticated) return
+        triedPublicBatch = true
+        publicPending = true
+        const version = generation
+        backend.call("tiktokfeed.public_start", [], function(clips) {
+            if (version !== generation) return
+            publicPending = false
+            if (clips && !receivedFirstBatch) deliver(clips)
+            if (!pageBatch && !pausedRequest) {
+                if (!receivedFirstBatch)
+                    errorText = qsTr("TikTok пока не прислал ролики. Попробуйте обновить ленту.")
+                busy = false
+            }
+        })
+    }
+
+    Timer {
+        interval: 5000
+        running: provider.pageBatch && provider.authenticated &&
+                 !provider.receivedFirstBatch && !provider.triedPublicBatch
+        onTriggered: provider.requestPublicStarter()
+    }
 
     Timer {
         interval: 120000
@@ -51,21 +85,33 @@ Item {
         readerCount = 0
         errorText = ""
         busy = true
-        profileNeeded = true
         pageBatch = true
         readerSession = true
+        profileNeeded = true
+        if (persistentProfile.status === Loader.Error || page.status === Loader.Error) pageUnavailable()
     }
 
     function finishReader(failed) {
         if (!pageBatch) return
+        if (failed && !readerCount) requestPublicStarter()
         pageBatch = false
         // Long pages retain old articles in Chromium. A later request can
         // open a fresh page once the existing one has supplied a long queue.
         if (failed || sessionCount >= 96) readerSession = false
-        if (failed && !readerCount) {
+        if (failed && !readerCount && !publicPending) {
             errorText = qsTr("TikTok пока не прислал следующую подборку.")
         }
-        busy = false
+        busy = publicPending
+    }
+
+    function pageUnavailable() {
+        if (pageBatch) {
+            finishReader(true)
+        } else if (loginVisible) {
+            loginVisible = false
+            busy = false
+            errorText = qsTr("Не удалось открыть страницу TikTok.")
+        }
     }
 
     function submit(name, args) {
@@ -91,17 +137,21 @@ Item {
             }
             authenticated = result.authenticated === true
             accountIssue = result.accountIssue || ""
+            if (name === "start") sessionChecked()
             if ((name === "start" || name === "more") && result.empty) {
                 beginReader()
                 return
             }
             busy = false
             errorText = result.error || ""
-            if (result.clips.length) batch(result.clips)
+            deliver(result.clips)
         })
     }
 
     function start() {
+        receivedFirstBatch = false
+        triedPublicBatch = false
+        publicPending = false
         readerSession = false
         pausedRequest = false
         pageBatch = false
@@ -113,12 +163,14 @@ Item {
         else submit("more", [])
     }
     function openLink(url) {
+        publicPending = false
         pausedRequest = false
         pageBatch = false
         submit("open_link", [String(url)])
     }
     function signIn() {
         ++generation
+        publicPending = false
         pausedRequest = false
         readerSession = false
         pageBatch = false
@@ -127,6 +179,10 @@ Item {
         profileNeeded = true
         persistencePending = false
         loginVisible = true
+        if (persistentProfile.status === Loader.Error || page.status === Loader.Error) {
+            pageUnavailable()
+            return
+        }
         if (page.item && !page.item.signingIn)
             page.item.begin(true)
     }
@@ -180,6 +236,7 @@ Item {
         id: persistentProfile
         active: provider.profileNeeded
         source: "SessionProfile.qml"
+        onStatusChanged: if (status === Loader.Error) provider.pageUnavailable()
     }
     Loader {
         id: page
@@ -193,15 +250,7 @@ Item {
             }
         }
         onLoaded: item.begin(provider.loginVisible)
-        onStatusChanged: {
-            if (status === Loader.Error) {
-                provider.busy = false
-                provider.loginVisible = false
-                provider.pageBatch = false
-                provider.readerSession = false
-                provider.errorText = qsTr("Не удалось открыть страницу TikTok.")
-            }
-        }
+        onStatusChanged: if (status === Loader.Error) provider.pageUnavailable()
     }
     Connections {
         target: page.item
@@ -215,7 +264,7 @@ Item {
                 if (result && result.clips.length) {
                     provider.sessionCount += result.clips.length
                     provider.readerCount += result.clips.length
-                    provider.batch(result.clips)
+                    provider.deliver(result.clips)
                     if (provider.readerCount >= 8) provider.finishReader(false)
                 }
             })

@@ -18,6 +18,7 @@ Rectangle {
     property bool more: false
     property bool busy: false
     property bool publishing: false
+    property bool reactionBusy: false
     property bool writerNeeded: false
     property string pendingText: ""
     property string notice: ""
@@ -187,7 +188,7 @@ Rectangle {
                             text: (highlightedAction ? "♥" : "♡") +
                                   (modelData.likes === undefined || modelData.likes === null ? "" : " " + modelData.likes)
                             Accessible.name: highlightedAction ? "Снять лайк комментария в TikTok" : "Поставить лайк комментарию в TikTok"
-                            enabled: !panel.publishing
+                            enabled: !panel.publishing && !panel.reactionBusy
                             onClicked: panel.likeRequested(modelData)
                         }
                         DeckButton {

@@ -63,28 +63,3 @@ def page(clip_id, cursor="0", parent=""):
         return {"rows": rows, "cursor": next_cursor, "more": more, "error": ""}
     except (OSError, ValueError, TypeError, tiktokfeed.FeedError):
         return {"error": "Не удалось загрузить комментарии. Проверьте подключение."}
-
-
-def reaction_state(clip_id, url, kind, comment_id="", cursor="0", parent=""):
-    """Read the selected post or comment from TikTok after the user leaves its page."""
-    match = re.fullmatch(r"https://www\.tiktok\.com/@[\w.-]{1,32}/video/([0-9]{10,22})/?", url, re.ASCII)
-    if not match or match[1] != clip_id or kind not in ("like", "bookmark", "comment"):
-        return {}
-    try:
-        if kind == "comment":
-            if not re.fullmatch(r"[0-9]{1,24}", comment_id) or not tiktokfeed._session_confirmed("ru"):
-                return {}
-            result = page(clip_id, cursor, parent)
-            for row in result.get("rows", []):
-                if row["id"] == comment_id:
-                    return {"value": row["liked"], "likes": row["likes"]}
-            return {}
-        scope = tiktokfeed._page(url)
-        account = (scope.get("webapp.app-context") or {}).get("user")
-        detail = scope.get("webapp.video-detail") or {}
-        item = (detail.get("itemInfo") or {}).get("itemStruct") or {}
-        if str(item.get("id")) != clip_id or not tiktokfeed._identified(account):
-            return {}
-        return {"value": _flag(item.get("digged" if kind == "like" else "collected"))}
-    except (OSError, ValueError, TypeError, tiktokfeed.FeedError):
-        return {}

@@ -10,6 +10,7 @@ Item {
     property bool confirmed: false
     property bool needsIdentity: false
     property bool readerIdentity: false
+    property bool checkedInitialRows: false
     property double confirmedAt: 0
     property bool saveDelayed: false
     property bool exitPrompt: false
@@ -27,6 +28,26 @@ Item {
     signal persistenceRequested()
     signal rowsReceived(var rows)
     signal batchFailed()
+
+    // A signed-in page can supply its first videos in the HTML without
+    // making a recommendation request for the background reader to observe.
+    readonly property string initialRowsScript: [
+        "(function () {",
+        "if (location.origin !== 'https://www.tiktok.com' || !/^\\/(?:foryou\\/?)?$/.test(location.pathname)) return null;",
+        "const tag = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');",
+        "if (!tag) return document.readyState === 'loading' ? null : [];",
+        "try {",
+        "const scope = JSON.parse(tag.textContent).__DEFAULT_SCOPE__ || {};",
+        "const user = (scope['webapp.app-context'] || {}).user || {};",
+        "const uid = String(user.uid || user.user_id_str || user.user_id || '');",
+        "const sec = user.secUid || user.sec_user_id;",
+        "if (!/^[1-9]\\d{4,24}$/.test(uid) && !(typeof sec === 'string' && sec.length > 12 && sec.trim() === sec)) return [];",
+        "const feed = scope['webapp.foryou.video'] || {};",
+        "const rows = feed.itemList || feed.item_list;",
+        "return Array.isArray(rows) ? rows.slice(0, 16) : [];",
+        "} catch (_) { return []; }",
+        "})()"
+    ].join("\n")
 
     function allowed(input) {
         return /^(?:https:\/\/(?:[A-Za-z0-9-]+\.)*tiktok\.com(?:[\/?#]|$)|about:blank$)/i.test(String(input))
@@ -138,6 +159,19 @@ Item {
             }
             if (++page.elapsed > 60) {
                 page.batchFailed()
+                return
+            }
+            if (page.needsIdentity && !page.checkedInitialRows && !page.sampling && page.elapsed % 3 === 1) {
+                page.sampling = true
+                browser.runJavaScript(page.initialRowsScript, WebEngineScript.ApplicationWorld, function(rows) {
+                    page.sampling = false
+                    if (!Array.isArray(rows)) return
+                    page.checkedInitialRows = true
+                    if (rows.length) {
+                        page.readerIdentity = true
+                        page.rowsReceived(rows)
+                    }
+                })
                 return
             }
             if (page.needsIdentity && !page.readerIdentity) {

@@ -7,6 +7,7 @@ import Lomiri.Components 1.3 as Lomiri
 import Lomiri.Content 1.1
 import io.thp.pyotherside 1.5
 import "Library.js" as Library
+import "FeedQueue.js" as FeedQueue
 import "Links.js" as Links
 
 ApplicationWindow {
@@ -31,8 +32,8 @@ ApplicationWindow {
     readonly property var selectedProfileClip: profileIndex >= 0 ? profilePanel.clips[profileIndex] : null
     readonly property string profileSection: profilePanel.kind === "likes" ? "Понравившиеся" :
                                              profilePanel.kind === "bookmarks" ? "Закладки" : "Мои видео"
-    property var feed: []
-    property int index: -1
+    property var feedState: FeedQueue.empty()
+    property var publicReserve: []
     property var direct: null
     property int creatorIndex: -1
     property var creatorClips: []
@@ -43,7 +44,7 @@ ApplicationWindow {
     property string creatorError: ""
     property bool creatorReady: false
     property var saved: []
-    property var current: page === "feed" ? (index >= 0 ? feed[index] : null) :
+    property var current: page === "feed" ? feedState.clips[feedState.index] || null :
                           page === "accountClip" ? (refreshedProfileClip && selectedProfileClip &&
                               refreshedProfileClip.id === selectedProfileClip.id ? refreshedProfileClip : selectedProfileClip) :
                           page === "author" ? creatorClips[creatorIndex] || null : page === "clip" ? direct : null
@@ -61,11 +62,14 @@ ApplicationWindow {
         chromeVisible = true
         hideControls.restart()
     }
+    readonly property bool needsMore: showingFeed && foreground && !commentsOpen && !provider.loginVisible &&
+                                      !!current && !provider.busy && feedState.clips.length - feedState.index <= 6
     function refill() {
-        if (showingFeed && foreground && !commentsOpen && !provider.loginVisible && current &&
-                !provider.busy && !provider.errorText && feed.length - index <= 6)
-            provider.more()
+        if (!needsMore) return
+        if (!provider.errorText) provider.more()
+        else if (!retryPagination.running) retryPagination.start()
     }
+    Timer { id: retryPagination; interval: 12000; onTriggered: if (app.needsMore) provider.more() }
     Timer {
         id: refillTimer
         interval: 450
@@ -86,8 +90,8 @@ ApplicationWindow {
     property string decoderTried: ""
     property string alertText: ""
     property bool mediaReady: false
-    property bool advancePending: false
     property bool linkPending: false
+    property string startupLink: ""
     property string linkReturn: "library"
     property string retryId: ""
     property string triedProfileDetail: ""
@@ -135,7 +139,6 @@ ApplicationWindow {
 
     function react(kind) {
         if (!provider.authenticated) { provider.signIn(); return }
-        provider.ensureProfile()
         reactions.request(kind)
     }
 
@@ -189,7 +192,7 @@ ApplicationWindow {
         transfer.finalize()
     }
     function neighborClip(step) {
-        if (page === "feed") return feed[index + step] || null
+        if (page === "feed") return FeedQueue.neighbor(feedState, step, publicReserve)
         if (page === "author") return creatorClips[creatorIndex + step] || null
         if (page === "accountClip") return profilePanel.clips[profileIndex + step] || null
         return null
@@ -201,7 +204,7 @@ ApplicationWindow {
             plan.push(current)
             for (let step = 1; step <= 2; ++step) {
                 const next = neighborClip(step)
-                if (next) plan.push(next)
+                if (next && !plan.some(function(clip) { return clip.id === next.id })) plan.push(next)
             }
         }
         media.call("streamcache.plan", [plan])
@@ -213,7 +216,7 @@ ApplicationWindow {
         decoderTried = ""
         planMedia()
     }
-    function move(step) {
+    function move(step, target) {
         if (page === "accountClip") {
             if (profilePanel.clips[profileIndex + step]) {
                 profileAdvancePending = false
@@ -235,46 +238,24 @@ ApplicationWindow {
             return
         }
         if (page !== "feed") return
-        if (index + step >= 0 && index + step < feed.length) {
-            advancePending = false
-            index += step
-            if (step > 0) refillTimer.restart()
-        } else if (step > 0) {
-            notify("Загрузка следующей подборки…")
-            advancePending = true
-            if (!provider.busy) provider.more()
+        const previous = selectionId
+        feedState = FeedQueue.move(feedState, step, target, publicReserve)
+        if (step > 0) {
+            if (previous && previous === selectionId) movie.seek(0)
+            refillTimer.restart()
         }
     }
     function receiveBatch(items) {
-        const known = {}
-        feed.forEach(function(c) { known[c.id] = true })
-        const added = items.filter(function(c) {
-            if (!c.id || known[c.id]) return false
-            known[c.id] = true
-            return true
-        })
-        if (!added.length) {
-            if (provider.errorText && advancePending) {
-                notify(provider.errorText)
-                advancePending = false
-            }
-            return
-        }
-        feed = feed.concat(added)
-        if (index < 0) index = 0
-        else if (advancePending && index + 1 < feed.length) ++index
-        advancePending = false
-        // Keep only a short back history, including on long viewing sessions.
-        if (index > 24) {
-            const trim = index - 16
-            const nextIndex = index - trim
-            feed = feed.slice(trim)
-            index = nextIndex
-        }
+        feedState = FeedQueue.append(feedState, items)
         planMedia()
     }
+    function usePublicReserve() {
+        if (page === "feed" && !provider.loginVisible && !feedState.clips.length && publicReserve.length)
+            receiveBatch([publicReserve[0]])
+    }
     function restartFeed() {
-        page = "feed"; index = -1; feed = []; advancePending = false
+        page = "feed"; feedState = FeedQueue.empty()
+        usePublicReserve()
         provider.start()
     }
     function retry() {
@@ -295,7 +276,6 @@ ApplicationWindow {
         })
     }
     function back() {
-        if (reactions.busy) { reactions.close(); return }
         if (page === "inbox") {
             if (inbox.item) inbox.item.back()
             else page = inboxReturn
@@ -319,7 +299,7 @@ ApplicationWindow {
         return Math.floor(sec / 60) + ":" + ("0" + (sec % 60)).slice(-2)
     }
     function ensureFeed() {
-        if (page === "feed" && !feed.length && !provider.busy && !provider.loginVisible)
+        if (page === "feed" && !feedState.clips.length && !provider.busy && !provider.loginVisible)
             provider.start()
     }
     onPageChanged: {
@@ -335,10 +315,15 @@ ApplicationWindow {
     }
     Component.onCompleted: {
         reloadLibrary()
-        provider.start()
         const args = Qt.application.arguments
-        for (let i=1; i<args.length; ++i)
-            if (Links.fromText(args[i])) { requestInput(args[i]); break }
+        for (let i = 1; i < args.length; ++i) {
+            if (args[i].indexOf("--loopframe-url=") === 0) {
+                const url = args[i].slice("--loopframe-url=".length)
+                if (Links.parse(url)) startupLink = url
+                break
+            }
+        }
+        provider.start()
     }
     Connections {
         target: ContentHub
@@ -346,9 +331,9 @@ ApplicationWindow {
         function onShareRequested(transfer) { app.receive(transfer) }
     }
     Shortcut { sequence: "Escape"; onActivated: app.back() }
-    Shortcut { sequence: "Down"; enabled: app.viewing && !app.commentsOpen && !reactions.busy; onActivated: swipe.advance(1) }
-    Shortcut { sequence: "Up"; enabled: app.viewing && !app.commentsOpen && !reactions.busy; onActivated: swipe.advance(-1) }
-    Shortcut { sequence: "Space"; enabled: app.viewing && !app.commentsOpen && !reactions.busy && !!app.current; onActivated: app.userPaused = !app.userPaused }
+    Shortcut { sequence: "Down"; enabled: app.viewing && !app.commentsOpen; onActivated: swipe.advance(1) }
+    Shortcut { sequence: "Up"; enabled: app.viewing && !app.commentsOpen; onActivated: swipe.advance(-1) }
+    Shortcut { sequence: "Space"; enabled: app.viewing && !app.commentsOpen && !!app.current; onActivated: app.userPaused = !app.userPaused }
 
     Python {
         id: media
@@ -367,7 +352,14 @@ ApplicationWindow {
                 app.mediaError = error
             })
             importModule("creator", function() { app.creatorReady = true })
-            importModule("streamcache", function() { app.mediaReady = true; app.planMedia() })
+            importModule("streamcache", function() {
+                app.mediaReady = true
+                app.planMedia()
+                media.call("streamcache.recent_public", [], function(rows) {
+                    app.publicReserve = rows || []
+                    app.usePublicReserve()
+                })
+            })
         }
         onError: app.mediaError = "Не удалось запустить загрузку видео."
     }
@@ -378,7 +370,7 @@ ApplicationWindow {
         z: 5
         visible: loginVisible || pageBatch
         enabled: loginVisible
-        readerEnabled: app.foreground && app.showingFeed && !app.commentsOpen && !reactions.busy
+        readerEnabled: app.foreground && app.showingFeed && !app.commentsOpen
         onLoginResult: function(confirmed, message) {
             app.notify(message)
             if (app.resumeInboxAfterLogin && confirmed) { app.inboxReturn = "feed"; app.page = "inbox" }
@@ -388,12 +380,17 @@ ApplicationWindow {
             if (loginVisible) {
                 app.commentsOpen = false
                 reactions.reset()
-                app.index = -1; app.feed = []; app.advancePending = false; app.page = "feed"
+                app.feedState = FeedQueue.empty(); app.page = "feed"
                 profilePanel.clear()
-            }
+            } else app.usePublicReserve()
             app.planMedia()
         }
         onBusyChanged: if (!busy) refillTimer.restart()
+        onSessionChecked: if (app.startupLink) Qt.callLater(function() {
+            const url = app.startupLink
+            app.startupLink = ""
+            if (url && app.page === "feed") app.requestInput(url)
+        })
         onBatch: function(clips) { app.receiveBatch(clips) }
         onLinkReady: function(clip) {
             if (!app.linkPending) return
@@ -408,9 +405,8 @@ ApplicationWindow {
                     app.creatorClips = videos
                 }
                 else {
-                    const list = app.feed.slice()
-                    list[app.index] = clip
-                    app.feed = list
+                    const list = app.feedState.clips.map(function(c) { return c.id === clip.id ? clip : c })
+                    app.feedState = {clips: list, index: app.feedState.index}
                 }
                 app.planMedia()
             } else {
@@ -425,21 +421,15 @@ ApplicationWindow {
                 app.retryId = ""
                 if (app.page === "library") app.linkError = errorText
                 else app.mediaError = errorText
-            } else if (app.advancePending || app.current) {
-                app.advancePending = false
-                app.notify(errorText)
             }
         }
     }
 
     VideoReactions {
         id: reactions
-        anchors.fill: parent
-        z: 12
         onCommentChecked: function(clipId, row) {
             if (comments.item && comments.item.activeId === clipId) comments.item.updateReaction(row)
         }
-        profile: provider.sessionProfile
         authenticated: provider.authenticated && !provider.loginVisible
         clip: app.current
         onNotice: function(message) { app.notify(message) }
@@ -482,9 +472,9 @@ ApplicationWindow {
             clip: app.current
             accountProfile: provider.sessionProfile
             authenticated: provider.authenticated
+            reactionBusy: reactions.busy
             onLikeRequested: function(row) {
                 if (!provider.authenticated) { app.closeComments(); provider.signIn(); return }
-                provider.ensureProfile()
                 reactions.requestComment(row)
             }
             onCloseRequested: app.closeComments()
@@ -534,7 +524,8 @@ ApplicationWindow {
                 elide: Text.ElideRight
                 text: provider.loginVisible ? "Вход в TikTok" : app.page === "library" ? "На Redmi" :
                       app.page === "inbox" ? "Сообщения" : app.page === "profile" ? "Мой профиль" : app.page === "accountClip" ? app.profileSection :
-                      app.page === "author" ? "@" + app.creatorHandle : app.page === "clip" ? "Ролик" : provider.authenticated ? "Для вас" : "Лента"
+                      app.page === "author" ? "@" + app.creatorHandle : app.page === "clip" ? "Ролик" :
+                      app.current && app.current.publicRecommendation ? "Общая лента" : provider.authenticated ? "Для вас" : "Лента"
             }
             OverlayButton {
                 visible: !provider.loginVisible && app.page === "feed"
@@ -570,7 +561,7 @@ ApplicationWindow {
             height: parent.height
             y: swipe.offset
             source: app.cachedSource
-            active: app.foreground && app.viewing && !menu.opened && !app.commentsOpen && !reactions.busy
+            active: app.foreground && app.viewing && !menu.opened && !app.commentsOpen
             paused: app.userPaused
             muted: app.quiet
             codec: app.activeCodec
@@ -589,6 +580,11 @@ ApplicationWindow {
             }
             onFirstFrame: function(pixelWidth, pixelHeight) {
                 console.info("Loopframe frame", app.frameKey, pixelWidth + "x" + pixelHeight)
+                if (app.showingFeed && app.current && app.current.publicRecommendation === true && !app.current.localPublic)
+                    media.call("streamcache.record_public", [app.selectionId], function(rows) {
+                        app.publicReserve = rows || []
+                        app.planMedia()
+                    })
                 app.showControls()
                 refillTimer.restart()
             }
@@ -597,21 +593,21 @@ ApplicationWindow {
         SwipeDeck {
             id: swipe
             anchors.fill: parent
-            enabled: app.viewing && !app.commentsOpen && !reactions.busy && !!app.current
+            enabled: app.viewing && !app.commentsOpen && !!app.current
             currentClip: app.current
             previousClip: app.neighborClip(-1)
             nextClip: app.neighborClip(1)
             hasFrame: movie.hasFrame
             crop: app.filling
             threshold: units.gu(5)
-            onStepRequested: function(step) { app.move(step) }
+            onStepRequested: function(step, target) { app.move(step, target) }
             onTapped: if (movie.hasFrame && !app.failure) app.userPaused = !app.userPaused
         }
         ColumnLayout {
             id: loadingState
             anchors.centerIn: parent
             width: parent.width - units.gu(6)
-            readonly property bool waiting: app.viewing && !movie.hasFrame && !app.userPaused && !app.failure
+            readonly property bool waiting: app.viewing && !app.current && !app.failure
             property bool indicate: false
             onWaitingChanged: if (!waiting) indicate = false
             visible: !swipe.moving && (!!app.failure || indicate)
@@ -632,7 +628,7 @@ ApplicationWindow {
                 color: "#eaf3e7"
                 wrapMode: Text.Wrap
                 horizontalAlignment: Text.AlignHCenter
-                text: app.failure || (app.current ? "Загрузка видео…" : "Загрузка ленты…")
+                text: app.failure || "Загрузка ленты…"
                 font.pixelSize: units.gu(2.1)
             }
             DeckButton {

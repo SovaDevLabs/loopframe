@@ -22,6 +22,8 @@ if _cache.name != "loopframe.sovadev":
 _cache /= "video-v1"
 _small_limit = 32 * 1024 * 1024
 _prefix_limit = 1024 * 1024
+_reserve_count = 3
+_reserve_age = 24 * 3600
 _prepare_budget = 20
 _attempt_timeout = 6
 _pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="clip")
@@ -172,6 +174,7 @@ class Download:
         self.cancelled = threading.Event()
         self.future = None
         self.clip = clip
+        self.public = clip.get("publicRecommendation") is True
         self.requested = _quality(clip)
         self.current = current
         self.avc_only = avc_only
@@ -248,6 +251,7 @@ def _download(job, source, dest, deadline, quality):
                     job.check()
                     marker = dest.with_suffix(".quality")
                     marker.unlink(missing_ok=True)
+                    dest.with_suffix(".public").unlink(missing_ok=True)
                     part.replace(dest)
                     if quality:
                         marker.write_text(quality, encoding="ascii")
@@ -263,6 +267,16 @@ def _prepare(clip_id, job):
     try:
         job.check()
         _cache.mkdir(parents=True, mode=0o700, exist_ok=True)
+        if job.clip.get("localPublic"):
+            stem = job.clip["localPublic"]
+            if stem in (clip_id, clip_id + "-avc"):
+                dest = _cache / (stem + ".mp4")
+                with _lock:
+                    row = _public_row(dest)
+                    if row and row["author"] == job.clip.get("author"):
+                        url = dest.as_uri()
+                        job.used = row["qualities"][0]
+            return
         if job.requested == "unrated" and job.clip.get("url") and not job.avc_only:
             # Embedded creator lists only carry a default URL. The canonical
             # detail page contains the actual alternative encodings.
@@ -325,17 +339,73 @@ def _prepare(clip_id, job):
         _prune()
 
 
+def _public_row(video):
+    match = re.fullmatch(r"([0-9]{10,22})(?:-avc)?", video.stem)
+    if not match:
+        return None
+    try:
+        marker = video.with_suffix(".public")
+        if time.time() - marker.stat().st_mtime > _reserve_age or video.stat().st_size <= 0:
+            return None
+        handle = marker.read_text(encoding="ascii")
+        quality = video.with_suffix(".quality").read_text(encoding="ascii")
+        if not re.fullmatch(r"@[A-Za-z0-9._]{1,32}", handle):
+            return None
+        if not re.fullmatch(r"(?:avc|hevc)-\d+x\d+-\d+|unrated", quality):
+            return None
+    except (OSError, UnicodeError):
+        return None
+    return {"id": match[1], "author": handle, "url": f"https://www.tiktok.com/{handle}/video/{match[1]}",
+            "publicRecommendation": True, "localPublic": video.stem, "qualities": [quality]}
+
+
+def recent_public():
+    """Return up to three decoded public feed clips for offline startup."""
+    with _lock:
+        rows = {}
+        try:
+            markers = sorted(_cache.glob("*.public"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for marker in markers:
+                row = _public_row(marker.with_suffix(".mp4"))
+                if row:
+                    rows.setdefault(row["id"], row)
+                if len(rows) == _reserve_count:
+                    break
+        except OSError:
+            pass
+        return list(rows.values())
+
+
+def record_public(clip_id):
+    with _lock:
+        job = _ready.get(clip_id)
+        if job and job.public and job.url.startswith("file:"):
+            dest = Path(unquote(urlsplit(job.url).path))
+            handle = job.clip.get("author", "")
+            if dest.parent == _cache and re.fullmatch(r"@[A-Za-z0-9._]{1,32}", handle):
+                try:
+                    # Preserve only the public handle. CDN addresses and post
+                    # captions are never written to the offline catalog.
+                    dest.with_suffix(".public").write_text(handle, encoding="ascii")
+                except OSError:
+                    pass
+        return recent_public()
+
+
 def _prune():
     with _lock:
         try:
             files = sorted(_cache.glob("*.mp4"), key=lambda f: f.stat().st_mtime, reverse=True)
+            pinned = {row["localPublic"] for row in recent_public()}
             for part in _cache.glob("*.part"):
                 if time.time() - part.stat().st_mtime > 3600:
                     part.unlink(missing_ok=True)
             for i, file in enumerate(files):
-                if file.stem.split("-")[0] not in _wanted and (i >= 4 or time.time()-file.stat().st_mtime > 86400):
+                if (file.stem not in pinned and file.stem.split("-")[0] not in _wanted and
+                        (i >= 4 or time.time()-file.stat().st_mtime > 86400)):
                     file.unlink(missing_ok=True)
                     file.with_suffix(".quality").unlink(missing_ok=True)
+                    file.with_suffix(".public").unlink(missing_ok=True)
         except OSError:
             pass
 
@@ -357,7 +427,7 @@ def invalidate(clip_id):
         _drop(clip_id)
         try:
             for stem in (clip_id, clip_id + "-avc"):
-                for suffix in (".mp4", ".quality"):
+                for suffix in (".mp4", ".quality", ".public"):
                     (_cache / (stem + suffix)).unlink(missing_ok=True)
         except OSError:
             return False
@@ -419,6 +489,7 @@ def plan(clips):
                               quality.startswith("hevc-") and
                               any(label.startswith("avc-") for _, label in _candidates(job.clip)))
                 if (replan or job.requested != _quality(clip) or
+                        job.clip.get("localPublic") != clip.get("localPublic") or
                         job.url.startswith("file:") and not Path(unquote(urlsplit(job.url).path)).is_file()):
                     _drop(key)
                     job = None

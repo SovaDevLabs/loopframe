@@ -10,48 +10,54 @@ Item {
     property real threshold: 48
     property real offset: 0
     property int pendingStep: 0
+    property var pendingClip: null
     readonly property bool moving: offset !== 0 || slide.running
-    signal stepRequested(int step)
+    signal stepRequested(int step, var target)
     signal tapped()
 
     function neighbor(step) { return step > 0 ? nextClip : previousClip }
     function settle(position, step) {
         pendingStep = step
+        pendingClip = step ? neighbor(step) : null
         slide.to = position
         slide.duration = Math.max(100, Math.min(230, Math.round(230 * Math.abs(position - offset) / Math.max(1, height))))
         slide.start()
     }
     function advance(step) {
-        if (slide.running || !currentClip || !enabled) return
+        if (slide.running) finish()
+        if (!currentClip || !enabled) return
         if (neighbor(step)) settle(-step * height, step)
         else {
-            stepRequested(step)
+            stepRequested(step, null)
             if (offset) settle(0, 0)
         }
     }
     function reset() {
         slide.stop()
         pendingStep = 0
+        pendingClip = null
         offset = 0
     }
+    function finish() {
+        const step = pendingStep, target = pendingClip
+        reset()
+        if (step) stepRequested(step, target)
+    }
     onEnabledChanged: if (!enabled) reset()
-    onCurrentClipChanged: reset()
+    readonly property string currentKey: currentClip ? currentClip.id || "" : ""
+    onCurrentKeyChanged: reset()
     NumberAnimation {
         id: slide
         target: deck
         property: "offset"
         easing.type: Easing.OutCubic
-        onFinished: {
-            const step = deck.pendingStep
-            deck.pendingStep = 0
-            deck.offset = 0
-            if (step) deck.stepRequested(step)
-        }
+        onFinished: deck.finish()
     }
     Repeater {
         model: [-1, 0, 1]
         delegate: Rectangle {
-            readonly property var clipData: modelData === 0 ? deck.currentClip : deck.neighbor(modelData)
+            readonly property var clipData: modelData === 0 ? deck.currentClip :
+                modelData === deck.pendingStep ? deck.pendingClip : deck.neighbor(modelData)
             y: deck.offset + modelData * deck.height
             width: deck.width
             height: deck.height
@@ -85,7 +91,8 @@ Item {
         property real originY
         property bool tracking: false
         onPressed: function(event) {
-            tracking = !slide.running
+            if (slide.running) deck.finish()
+            tracking = true
             originX = event.x
             originY = event.y
         }
