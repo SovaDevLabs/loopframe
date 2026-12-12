@@ -15,8 +15,9 @@ extern "C" {
 
 namespace {
 constexpr int longSide = 360;
-constexpr int intervalMs = 86;
-constexpr int maxFrames = 11;
+constexpr int framePixels = 56000; // Bound even square pictures to about 6.6 MiB per two-second sequence.
+constexpr int targetFps = 30;
+constexpr int maxFrames = 60;
 constexpr int maxPacket = 8 * 1024 * 1024;
 
 bool localRelay(const QUrl &url) {
@@ -112,7 +113,8 @@ QImage smallFrame(const AVFrame *f, const QString &orientation) {
     const AVRational sar = f->sample_aspect_ratio;
     const double aspect = sar.num > 0 && sar.den > 0 ? double(sar.num) / sar.den : 1.;
     const double displayWidth = f->width * aspect;
-    const double scale = std::min(1., longSide / std::max(displayWidth, double(f->height)));
+    const double scale = std::min({1., longSide / std::max(displayWidth, double(f->height)),
+                                   std::sqrt(framePixels / (displayWidth * f->height))});
     QImage rgb(std::max(1, qRound(displayWidth * scale)), std::max(1, qRound(f->height * scale)), QImage::Format_RGB16);
     if (rgb.isNull()) return {};
     const bool full = f->color_range == AVCOL_RANGE_JPEG || QByteArray(desc->name).startsWith("yuvj");
@@ -190,8 +192,9 @@ struct Decoder {
 };
 } // namespace
 
-PreviewSequence decodePreview(const QUrl &url, const std::atomic_bool &cancelled,
-                              const std::function<void(PreviewSequence)> &first) {
+PreviewResult decodePreview(const QUrl &url, const std::atomic_bool &cancelled,
+                            const std::atomic_int &yieldAfter,
+                            const std::function<void(PreviewSequence)> &progress) {
     QElapsedTimer clock;
     clock.start();
     Demux demux;
@@ -200,8 +203,9 @@ PreviewSequence decodePreview(const QUrl &url, const std::atomic_bool &cancelled
     auto result = std::make_shared<PreviewFrames>();
     int64_t start = AV_NOPTS_VALUE, last = AV_NOPTS_VALUE;
     QString orientation;
-    int packets = 0;
+    int packets = 0, lastSlot = -1;
     while (!cancelled && clock.elapsed() < 4500 && result->times.size() < maxFrames && packets < 144) {
+        if (result->times.size() >= yieldAfter.load()) return {result, true};
         GstSample *sample = gst_app_sink_try_pull_sample(GST_APP_SINK(demux.sink), 70 * GST_MSECOND);
         if (sample) {
             if (!decoder.ctx) orientation = demux.orientation();
@@ -224,15 +228,23 @@ PreviewSequence decodePreview(const QUrl &url, const std::atomic_bool &cancelled
             last = pts;
             if (start == AV_NOPTS_VALUE) start = pts;
             const int64_t relative = pts - start;
-            if (relative >= 1200) return result->times.isEmpty() ? PreviewSequence() : result;
-            if (relative < result->times.size() * intervalMs) continue;
+            if (relative >= 2000) return {result, false};
+            if (relative < 0) continue;
+            // Preserve source PTS. The small tolerance keeps 33/34 ms and
+            // 41/42 ms source intervals from slipping an entire frame.
+            const int slot = int((relative + 3) * targetFps / 1000);
+            if (slot <= lastSlot) continue;
+            lastSlot = slot;
             QImage frame = smallFrame(decoder.frame, orientation);
             if (frame.isNull()) return {};
             result->codec.append(frame);
             result->times.append(int(relative));
-            if (result->times.size() == 1) first(std::make_shared<PreviewFrames>(*result));
+            const int count = result->times.size();
+            if (count == 1 || count == 4 || count == 9 || (count >= 16 && count % 8 == 0))
+                progress(std::make_shared<PreviewFrames>(*result));
+            if (count >= yieldAfter.load()) return {result, true};
         }
         if (!sample) break;
     }
-    return cancelled || result->times.isEmpty() ? PreviewSequence() : result;
+    return {cancelled || result->times.isEmpty() ? PreviewSequence() : result, false};
 }
