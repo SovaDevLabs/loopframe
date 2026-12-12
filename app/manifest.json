@@ -1,0 +1,16 @@
+{
+  "name": "loopframe.sovadev",
+  "description": "Клиент TikTok для Ubuntu Touch",
+  "architecture": "all",
+  "title": "Loopframe",
+  "hooks": {
+    "loopframe": {
+      "apparmor": "loopframe.apparmor",
+      "desktop": "loopframe.desktop",
+      "content-hub": "loopframe.contenthub"
+    }
+  },
+  "version": "0.4.4",
+  "maintainer": "Loopframe <loopframe@users.noreply.github.com>",
+  "framework": "ubuntu-touch-24.04-1.x"
+}
