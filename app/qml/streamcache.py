@@ -193,6 +193,10 @@ def _quality(clip):
     return next(iter(clip.get("qualities") or []), "")
 
 
+def _mainline_gstreamer():
+    return "gstreamermediaplayer" in os.environ.get("QT_MULTIMEDIA_PREFERRED_PLUGINS", "")
+
+
 def _candidates(clip):
     sources = clip.get("sources") or []
     labels = clip.get("qualities") or []
@@ -288,7 +292,9 @@ def _prepare(clip_id, job):
                       if not job.avc_only or label.startswith("avc-")]
         if job.prefer_avc:
             # Retain resolution/bitrate ordering within each codec.
-            candidates.sort(key=lambda option: not option[1].startswith("avc-"))
+            mainline = _mainline_gstreamer()
+            candidates.sort(key=lambda option: (not option[1].startswith("avc-"),
+                                                mainline and option[1].startswith("hevc-")))
         deadline = time.monotonic() + _prepare_budget
         for source, label in candidates[:12]:
             if time.monotonic() >= deadline:
@@ -367,7 +373,10 @@ def recent_public():
             markers = sorted(_cache.glob("*.public"), key=lambda p: p.stat().st_mtime, reverse=True)
             for marker in markers:
                 row = _public_row(marker.with_suffix(".mp4"))
-                if row:
+                # Older installs could mark an HEVC clip immediately before
+                # their software decoder locked. Prefer a fresh network choice
+                # over reopening that same local file on GStreamer.
+                if row and not (_mainline_gstreamer() and row["qualities"][0].startswith("hevc-")):
                     rows.setdefault(row["id"], row)
                 if len(rows) == _reserve_count:
                     break
@@ -458,7 +467,7 @@ def fallback(clip_id, before_first_frame=False):
 
 
 def _prefer_avc():
-    if len(_hevc_start_failures) >= 2:
+    if _mainline_gstreamer() or len(_hevc_start_failures) >= 2:
         return True
     try:
         # Re-evaluate occasionally, e.g. after system decoder updates.
