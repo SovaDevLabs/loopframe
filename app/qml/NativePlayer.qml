@@ -8,6 +8,7 @@ Item {
     property bool active: true
     property bool paused: false
     property bool muted: false
+    property bool synchronizing: false
     property bool fillFrame: false
     readonly property bool useGstreamer: Qt.application.arguments.indexOf("--gstreamer") !== -1
     property string codec: ""
@@ -192,8 +193,8 @@ Item {
                 id: media
                 autoPlay: false
                 autoLoad: false
-                muted: root.muted
-                notifyInterval: 250
+                muted: root.muted || surface.retiring || surface.openedSource.toString() !== root.source.toString()
+                notifyInterval: root.synchronizing ? 50 : 250
                 loops: MediaPlayer.Infinite
                 // An asynchronous media-hub preroll can pause after play().
                 onDurationChanged: Qt.callLater(surface.refreshDuration)

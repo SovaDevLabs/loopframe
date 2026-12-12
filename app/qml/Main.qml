@@ -84,8 +84,11 @@ ApplicationWindow {
     onUserPausedChanged: showControls()
     onForegroundChanged: if (foreground) refillTimer.restart()
     onCommentsOpenChanged: if (!commentsOpen) { showControls(); refillTimer.restart() }
-    property string cachedSource: ""
-    property string activeCodec: ""
+    property var preparedMedia: ({})
+    property var plannedMedia: ({})
+    readonly property var selectedMedia: selectionId ? preparedMedia[selectionId] : null
+    readonly property string cachedSource: selectedMedia ? selectedMedia.url : ""
+    readonly property string activeCodec: selectedMedia ? selectedMedia.codec : ""
     property string mediaError: ""
     property string decoderTried: ""
     property string alertText: ""
@@ -200,17 +203,36 @@ ApplicationWindow {
     function planMedia() {
         if (!mediaReady) return
         const plan = []
+        let previous = null
         if (current && !provider.loginVisible) {
             plan.push(current)
             for (let step = 1; step <= 2; ++step) {
                 const next = neighborClip(step)
                 if (next && !plan.some(function(clip) { return clip.id === next.id })) plan.push(next)
             }
+            previous = neighborClip(-1)
         }
-        media.call("streamcache.plan", [plan])
+        const wanted = {}
+        const retained = {}
+        for (const clip of previous ? plan.concat([previous]) : plan) {
+            const key = (clip.localPublic || "") + "|" + ((clip.qualities || [])[0] || "")
+            wanted[clip.id] = key
+            if (preparedMedia[clip.id] && plannedMedia[clip.id] === key) retained[clip.id] = preparedMedia[clip.id]
+        }
+        plannedMedia = wanted
+        preparedMedia = retained
+        media.call("streamcache.plan", [plan, previous])
+    }
+    function setPrepared(id, url, codec) {
+        const before = preparedMedia[id]
+        if (!url && !before) return
+        if (before && before.url === url && before.codec === codec) return
+        const next = Object.assign({}, preparedMedia)
+        if (url) next[id] = {url: url, codec: codec}
+        else delete next[id]
+        preparedMedia = next
     }
     function resetMedia() {
-        cachedSource = ""
         mediaError = ""
         userPaused = false
         decoderTried = ""
@@ -265,7 +287,7 @@ ApplicationWindow {
         retryId = id
         linkPending = true
         mediaError = ""
-        cachedSource = ""
+        setPrepared(id, "", "")
         media.call("streamcache.invalidate", [id], function(ok) {
             if (retryId !== id || !current || current.id !== id) return
             if (ok) provider.openLink(url)
@@ -340,6 +362,8 @@ ApplicationWindow {
         Component.onCompleted: {
             addImportPath(Qt.resolvedUrl("."))
             setHandler("streamResult", function(id, source, error, codec) {
+                if (!app.plannedMedia[id]) return
+                app.setPrepared(id, source, codec || "")
                 if (!app.current || app.current.id !== id) return
                 if (error && app.page === "accountClip" && app.triedProfileDetail !== id && !app.linkPending) {
                     // Profile lists can carry an older CDN link than the post itself.
@@ -347,8 +371,6 @@ ApplicationWindow {
                     app.retry()
                     return
                 }
-                app.activeCodec = codec || ""
-                app.cachedSource = source
                 app.mediaError = error
             })
             importModule("creator", function() { app.creatorReady = true })
@@ -563,7 +585,8 @@ ApplicationWindow {
             source: app.cachedSource
             active: app.foreground && app.viewing && !menu.opened && !app.commentsOpen
             paused: app.userPaused
-            muted: app.quiet
+            muted: app.quiet || swipe.holding
+            synchronizing: swipe.holding
             codec: app.activeCodec
             fillFrame: app.filling
             onProblemChanged: {
@@ -573,7 +596,7 @@ ApplicationWindow {
                 app.decoderTried = failed
                 media.call("streamcache.fallback", [id, !movie.hasFrame], function(ok) {
                     if (ok && app.selectionId === id) {
-                        if (app.cachedSource === failed) app.cachedSource = ""
+                        if (app.cachedSource === failed) app.setPrepared(id, "", "")
                         app.planMedia()
                     }
                 })
@@ -598,10 +621,21 @@ ApplicationWindow {
             previousClip: app.neighborClip(-1)
             nextClip: app.neighborClip(1)
             hasFrame: movie.hasFrame
+            playbackPosition: movie.position
+            playbackDuration: movie.duration
+            playbackSeekable: movie.seekable
+            paused: app.userPaused
+            previewsActive: app.foreground && app.viewing && !app.commentsOpen && !menu.opened
+            preparedMedia: app.preparedMedia
+            previewQml: Qt.resolvedUrl("MotionLayer.qml")
             crop: app.filling
             threshold: units.gu(5)
             onStepRequested: function(step, target) { app.move(step, target) }
-            onTapped: if (movie.hasFrame && !app.failure) app.userPaused = !app.userPaused
+            onPreviewPresented: function(frame, position) {
+                console.info("Loopframe preview", app.frameKey, frame, position)
+            }
+            onCatchUpRequested: function(position) { movie.seek(position) }
+            onTapped: if ((movie.hasFrame || currentPreviewReady) && !app.failure) app.userPaused = !app.userPaused
         }
         ColumnLayout {
             id: loadingState
@@ -743,7 +777,7 @@ ApplicationWindow {
     }
     OverlayButton {
         anchors.centerIn: parent
-        visible: app.viewing && !app.commentsOpen && app.userPaused && movie.hasFrame
+        visible: app.viewing && !app.commentsOpen && app.userPaused && (movie.hasFrame || swipe.currentPreviewReady)
         text: "Продолжить воспроизведение"; symbol: "media-playback-start"
         onClicked: app.userPaused = false
     }

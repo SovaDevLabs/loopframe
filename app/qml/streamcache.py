@@ -476,11 +476,16 @@ def _prefer_avc():
         return False
 
 
-def plan(clips):
+def plan(clips, previous=None):
     global _wanted
     with _lock:
         valid = [c for c in clips[:3] if c and isinstance(c.get("id"), str)
                  and re.fullmatch(r"[0-9]{10,22}", c["id"])]
+        if (previous and isinstance(previous.get("id"), str) and re.fullmatch(r"[0-9]{10,22}", previous["id"])
+                and all(previous["id"] != c["id"] for c in valid)):
+            # Keep the actual last file/relay alive during a forward handoff
+            # and available immediately if the viewer reverses direction.
+            valid.append(previous)
         _wanted = {c["id"] for c in valid}
         prefer_avc = _prefer_avc()
         for key in (_tasks.keys() | _ready.keys()) - _wanted:
