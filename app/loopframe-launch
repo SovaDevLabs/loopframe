@@ -1,0 +1,7 @@
+#!/bin/sh
+# Mainline Ubuntu Touch devices use the GStreamer Qt media service.
+if [ "$(device-info get DriverType 2>/dev/null | tail -n 1)" = linux ]; then
+    export QT_MULTIMEDIA_PREFERRED_PLUGINS=gstreamermediaplayer
+    exec qmlscene qml/Main.qml --gstreamer "$@"
+fi
+exec qmlscene qml/Main.qml "$@"
