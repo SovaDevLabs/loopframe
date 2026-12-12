@@ -1,5 +1,6 @@
 """Regression checks for rendition selection, old cache entries and codec fallback."""
 import io
+import os
 import queue
 import sys
 import tempfile
@@ -40,6 +41,38 @@ class Media(io.BytesIO):
 
 
 class QualityTests(unittest.TestCase):
+    def test_two_warm_neighbors_and_progressive_prefix(self):
+        body = b"0123456789abcdef"
+        clips = [dict(clip(rendition("h264", 720, 1_000_000, AVC + str(i))),
+                      id=str(int(VIDEO) + i)) for i in range(4)]
+        with tempfile.TemporaryDirectory() as temp, patch.object(streamcache, "_cache", Path(temp)), \
+                patch.object(streamcache, "_small_limit", 12), patch.object(streamcache, "_prefix_limit", 8), \
+                patch.object(tiktokfeed, "open_media", side_effect=lambda *a, **kw: Media(body)) as network:
+            try:
+                streamcache.plan(clips)
+                ready = {}
+                for _ in range(3):
+                    kind, key, url, error, _codec = events.get(timeout=3)
+                    self.assertEqual((kind, error), ("streamResult", ""))
+                    ready[key] = url
+                self.assertEqual(ready.keys(), {c["id"] for c in clips[:3]})
+                self.assertEqual(network.call_count, 3)
+                # Promoting the first neighbor reuses its prepared URL. Even
+                # for a large progressive MP4 the initial range is now local.
+                streamcache.plan(clips[1:])
+                promoted = {event[1]: event[2] for event in (events.get(timeout=3) for _ in range(3))}
+                url = ready[clips[1]["id"]]
+                self.assertEqual(promoted[clips[1]["id"]], url)
+                self.assertEqual(network.call_count, 4)
+                for start, end in ((3, 6), (6, 10)):
+                    request = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end}"})
+                    with urllib.request.urlopen(request) as reply:
+                        self.assertEqual(reply.read(), body[start:end + 1])
+                    self.assertEqual(network.call_count, 4 if end < 8 else 5)
+                self.assertEqual(network.call_args.kwargs["headers"]["Range"], "bytes=8-10")
+            finally:
+                streamcache.plan([])
+
     def test_seekable_relay_for_capped_and_unranged_cdn(self):
         source = b"0123456789abcdef"
         def capped(_url, *, headers, timeout):
@@ -176,6 +209,10 @@ class QualityTests(unittest.TestCase):
                 self.assertEqual(delivered(1), {only_hevc["id"]: "hevc"})
                 self.assertFalse(streamcache.fallback(only_hevc["id"], True))
                 self.assertEqual(streamcache._hevc_start_failures, {VIDEO, second["id"]})
+                streamcache._hevc_start_failures.clear()
+                self.assertTrue(streamcache._prefer_avc())
+                os.utime(Path(temp) / "prefer-avc", (1, 1))
+                self.assertFalse(streamcache._prefer_avc())
             finally:
                 release.set()
                 streamcache.plan([])
