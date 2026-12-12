@@ -7,11 +7,13 @@ Loopframe is an unofficial TikTok viewer for Ubuntu Touch 24.04. It uses a Qt Qu
 ## What works
 
 - Swipe through the For You feed with automatic pagination, or open a shared TikTok video link.
-- Tap to pause or resume. Playback controls hide during viewing, and you can switch between filling the screen and fitting the full frame.
+- Swipe to slide the current video and reveal the next cover. Loopframe prepares up to two videos ahead. The full frame fits by default, with an optional fill mode in the menu. Tap to pause or resume.
 - Read comments and replies. Sign in through TikTok's own page to see your posts, liked videos and bookmarks.
 - Save links to a local collection. Your login session stays on the device.
 
-Changes to likes did not persist in testing. Posting comments and changing bookmarks are experimental. Video quality depends on the available renditions and the device decoder.
+The heart and bookmark buttons open the current post in TikTok. Tap the highlighted control on the page, then choose «Проверить» to return and read back your account state. The heart beside a comment or reply opens the same flow for that comment. If TikTok cannot confirm the state, Loopframe reports that result.
+
+The envelope opens TikTok’s messaging page using your existing login. TikTok controls which messaging and streak features it offers on the web for your account. Posting comments remains experimental. Video startup time depends on network speed and the device decoder.
 
 ## Build and test
 
