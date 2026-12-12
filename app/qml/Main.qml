@@ -54,6 +54,7 @@ ApplicationWindow {
     property bool quiet: false
     property bool chromeVisible: true
     readonly property string playbackSession: Date.now().toString() + Math.random().toString()
+    property double selectedAt: 0
     readonly property string frameKey: selectionId ? Qt.md5(playbackSession + selectionId) : "none"
     property bool filling: false
     readonly property bool showChrome: !viewing || (!swipe.moving &&
@@ -328,6 +329,7 @@ ApplicationWindow {
         if (page === "feed") Qt.callLater(ensureFeed)
     }
     onSelectionIdChanged: {
+        selectedAt = Date.now()
         console.info("Loopframe selection", selectionId ? Qt.md5(playbackSession + selectionId) : "none")
         showControls()
         if (commentsOpen) closeComments()
@@ -579,9 +581,9 @@ ApplicationWindow {
         Rectangle { anchors.fill: parent; color: "#080c0a" }
         NativePlayer {
             id: movie
-            width: parent.width
-            height: parent.height
-            y: swipe.offset
+            parent: swipe.contentItem
+            anchors.fill: parent
+            z: -1
             source: app.cachedSource
             active: app.foreground && app.viewing && !menu.opened && !app.commentsOpen
             paused: app.userPaused
@@ -602,6 +604,8 @@ ApplicationWindow {
                 })
             }
             onFirstFrame: function(pixelWidth, pixelHeight) {
+                if (app.activeCodec === "hevc" && Date.now() - app.selectedAt < 1400)
+                    media.call("streamcache.record_fast_hevc", [])
                 console.info("Loopframe frame", app.frameKey, pixelWidth + "x" + pixelHeight)
                 if (app.showingFeed && app.current && app.current.publicRecommendation === true && !app.current.localPublic)
                     media.call("streamcache.record_public", [app.selectionId], function(rows) {
@@ -616,7 +620,7 @@ ApplicationWindow {
         SwipeDeck {
             id: swipe
             anchors.fill: parent
-            enabled: app.viewing && !app.commentsOpen && !!app.current
+            enabled: app.viewing && !app.commentsOpen && (!!app.current || app.showingFeed)
             currentClip: app.current
             previousClip: app.neighborClip(-1)
             nextClip: app.neighborClip(1)
@@ -639,12 +643,13 @@ ApplicationWindow {
         }
         ColumnLayout {
             id: loadingState
+            parent: app.failure ? deck : swipe.contentItem
             anchors.centerIn: parent
             width: parent.width - units.gu(6)
             readonly property bool waiting: app.viewing && !app.current && !app.failure
             property bool indicate: false
             onWaitingChanged: if (!waiting) indicate = false
-            visible: !swipe.moving && (!!app.failure || indicate)
+            visible: app.failure ? !swipe.moving : indicate
             Timer {
                 interval: 800
                 running: loadingState.waiting

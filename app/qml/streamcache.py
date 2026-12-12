@@ -466,14 +466,30 @@ def fallback(clip_id, before_first_frame=False):
         return True
 
 
-def _prefer_avc():
-    if _mainline_gstreamer() or len(_hevc_start_failures) >= 2:
-        return True
+def _recent_codec_hint(name):
     try:
-        # Re-evaluate occasionally, e.g. after system decoder updates.
-        return time.time() - (_cache / "prefer-avc").stat().st_mtime < 7 * 86400
+        return time.time() - (_cache / name).stat().st_mtime < 7 * 86400
     except OSError:
         return False
+
+
+def record_fast_hevc():
+    # A full-size HEVC frame rendered promptly by the system player proves
+    # more than a decoder capability list. The tiny preview is independent.
+    if _recent_codec_hint("fast-hevc"):
+        return
+    try:
+        (_cache / "fast-hevc").touch()
+    except OSError:
+        pass
+
+
+def _prefer_avc():
+    if _mainline_gstreamer() or len(_hevc_start_failures) >= 2 or _recent_codec_hint("prefer-avc"):
+        return True
+    # Start a Lomiri handset with its best AVC stream. A slow or unusable
+    # HEVC decoder can otherwise hold the first full frame for several seconds.
+    return os.environ.get("XDG_CURRENT_DESKTOP") == "Lomiri" and not _recent_codec_hint("fast-hevc")
 
 
 def plan(clips, previous=None):
